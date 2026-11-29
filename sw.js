@@ -1,4 +1,4 @@
-var CACHE_NAME = 'myriedesign-catalogo-v3';
+var CACHE_NAME = 'myriedesign-catalogo-v4';
 var APP_SHELL = [
   './',
   './index.html',
