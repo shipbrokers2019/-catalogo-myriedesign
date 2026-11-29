@@ -1,0 +1,195 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Authentication Model:
+//   - Firebase Auth (Email/Password) with manually provisioned admin
+//     accounts in Firebase Console (no public self-registration).
+//   - Unauthenticated customers have read-only access to the public
+//     catalog (`products`) and public business contact info
+//     (`settings/negocio`).
+//
+// Collection: products
+// Document ID: auto-generated or client-specified productId
+// Fields:
+//   - nombre: string (required, 1..80 chars) - Product display name
+//   - categoria: string (required, enum: 'personalizados' | 'grabados' |
+//       'cadenas' | 'pulseras' | 'zarcillos' | 'rosarios') - Category
+//   - precio: int | float (required, 0..1000000) - Base price
+//   - moneda: string (required, 1..5 chars) - Currency symbol/code
+//   - extraNombre: string (required, 0..80 chars) - Optional variant label
+//   - extraMoneda: string | null (required, null or 0..5 chars) - Variant currency
+//   - extraPrecio: int | float | null (required, null or 0..1000000) - Variant price
+//   - disponible: bool (required) - Availability flag
+//   - fotoId: string | null (required, null or 0..300 chars) - Storage path/ref
+//   - fotoUrl: string | null (required, null or 0..950000 chars) - Image URL
+//       (Firebase Storage https:// URL or legacy base64 data URL up to ~900KB)
+//   - actualizadoEn: string (required, 0..40 chars) - ISO 8601 updated timestamp
+//   - creadoEn: string (required, 0..40 chars, immutable on update if present)
+//       - ISO 8601 created timestamp
+//
+// Document: settings/negocio
+// Fields:
+//   - nombre: string (required, 1..60 chars) - Business/catalog display name
+//   - celular: string | null (optional, 0..30 chars) - Public business WhatsApp/phone
+//   - instagram: string | null (optional, 0..60 chars) - Public Instagram handle
+//   - actualizadoEn: string | null (optional, 0..40 chars) - ISO 8601 updated timestamp
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated (manually provisioned admin)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that all required fields exist on the document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate a non-empty or bounded string value
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate an optional/nullable string field on a map
+    function isValidOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Validate a nullable string value
+    function isValidNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    // Validate a numeric price (int or float) within [0, 1000000]
+    function isValidPrice(val) {
+      return (val is int || val is float) && val >= 0 && val <= 1000000;
+    }
+
+    // Validate a nullable numeric price
+    function isValidNullablePrice(val) {
+      return val == null || isValidPrice(val);
+    }
+
+    // Validate allowed product categories
+    function isValidCategory(cat) {
+      return cat is string && cat in [
+        'personalizados',
+        'grabados',
+        'cadenas',
+        'pulseras',
+        'zarcillos',
+        'rosarios'
+      ];
+    }
+
+    // Ensure creadoEn cannot be altered on update if already set
+    function isCreadoEnImmutable() {
+      return !('creadoEn' in resource.data) ||
+             resource.data.creadoEn == null ||
+             request.resource.data.creadoEn == resource.data.creadoEn;
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidProduct(data) {
+      let allowedFields = [
+        'nombre',
+        'categoria',
+        'precio',
+        'moneda',
+        'extraNombre',
+        'extraMoneda',
+        'extraPrecio',
+        'disponible',
+        'fotoId',
+        'fotoUrl',
+        'actualizadoEn',
+        'creadoEn'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             isValidString(data.nombre, 1, 80) &&
+             isValidCategory(data.categoria) &&
+             isValidPrice(data.precio) &&
+             isValidString(data.moneda, 1, 5) &&
+             isValidString(data.extraNombre, 0, 80) &&
+             isValidNullableString(data.extraMoneda, 5) &&
+             isValidNullablePrice(data.extraPrecio) &&
+             data.disponible is bool &&
+             isValidNullableString(data.fotoId, 300) &&
+             isValidNullableString(data.fotoUrl, 950000) &&
+             isValidString(data.actualizadoEn, 0, 40) &&
+             isValidString(data.creadoEn, 0, 40);
+    }
+
+    function isValidNegocioSettings(data) {
+      let allowedFields = [
+        'nombre',
+        'celular',
+        'instagram',
+        'actualizadoEn'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(['nombre']) &&
+             isValidString(data.nombre, 1, 60) &&
+             isValidOptionalNullableString(data, 'celular', 30) &&
+             isValidOptionalNullableString(data, 'instagram', 60) &&
+             isValidOptionalNullableString(data, 'actualizadoEn', 40);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Public jewelry catalog products:
+    // - Public read so customers can browse without signing in
+    // - Admin-only create, update, delete with strict schema validation
+    match /products/{productId} {
+      allow read: if true;
+      allow create: if isAuthenticated() &&
+                       isValidProduct(request.resource.data);
+      allow update: if isAuthenticated() &&
+                       isValidProduct(request.resource.data) &&
+                       isCreadoEnImmutable();
+      allow delete: if isAuthenticated();
+    }
+
+    // Public business settings document (`settings/negocio`):
+    // - Public read for storefront branding and public contact links
+    // - Admin-only create/update with strict schema validation
+    // - Deletion disabled to prevent accidental removal of store config
+    match /settings/negocio {
+      allow read: if true;
+      allow create, update: if isAuthenticated() &&
+                               isValidNegocioSettings(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

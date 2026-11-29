@@ -1,0 +1,30 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Fotos de productos: lectura pública para mostrar el catálogo;
+    // solo usuarios autenticados (admin) pueden subir, actualizar o eliminar.
+    match /products/{fileName} {
+      allow read: if true;
+      allow create, update: if request.auth != null
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null;
+    }
+
+    // PDFs generados del catálogo: lectura pública para compartir enlace directo;
+    // solo usuarios autenticados (admin) pueden subir, actualizar o eliminar.
+    match /catalogos/{fileName} {
+      allow read: if true;
+      allow create, update: if request.auth != null
+        && request.resource.size < 25 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+      allow delete: if request.auth != null;
+    }
+
+    // Denegar cualquier otra ruta por defecto
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
