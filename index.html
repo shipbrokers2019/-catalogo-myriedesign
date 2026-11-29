@@ -984,7 +984,10 @@
         <div class="topbar-actions">
           <button type="button" class="btn btn-primary btn-icon" id="btnInstallApp"
             title="Instalar esta app en el celular" aria-label="Instalar app" hidden>📲 Instalar</button>
-          <button type="button" class="btn btn-primary btn-icon" id="btnSharePdfLink"
+          <button type="button" class="btn btn-primary btn-icon" id="btnDrivePdf"
+            title="Generar PDF de esta categoría, subirlo a Google Drive con permiso público y copiar el enlace"
+            aria-label="Subir PDF a Google Drive" hidden>☁️ PDF Drive</button>
+          <button type="button" class="btn btn-ghost btn-icon" id="btnSharePdfLink"
             title="Compartir catálogo o PDF por WhatsApp" aria-label="Compartir catálogo">🔗 Compartir</button>
           <button type="button" class="btn btn-ghost btn-icon" id="btnExportPdf" title="Descargar catálogo en PDF"
             aria-label="Descargar PDF">⤓ PDF</button>
@@ -1170,10 +1173,9 @@
           enlace por WhatsApp</a>
         <button type="button" class="btn btn-primary" id="btnCopyShareUrl">📋 Copiar enlace</button>
         <button type="button" class="btn btn-ghost" id="btnNativeSharePdf">📲 Generar y enviar PDF directo</button>
-        <button type="button" class="btn btn-ghost" id="btnUploadPdfStorage" hidden>☁️ Subir PDF a enlace
-          Storage</button>
+        <button type="button" class="btn btn-ghost" id="btnUploadPdfDrive" hidden>☁️ Subir PDF a Google Drive</button>
         <a class="btn btn-ghost" id="btnOpenSharePdf" href="#" target="_blank" rel="noopener noreferrer" hidden>📄 Abrir
-          PDF subido</a>
+          PDF en Drive</a>
       </div>
       <div id="shareError" class="field-error" hidden></div>
       <div class="modal-actions">
@@ -1191,6 +1193,7 @@
 
   <div class="toast-wrap" id="toastWrap"></div>
 
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" crossorigin="anonymous"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" crossorigin="anonymous"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" crossorigin="anonymous"></script>
@@ -1229,6 +1232,9 @@
       };
       var DEFAULT_COVER_FILE = 'cover.jpg';
       var FALLBACK_COVER_FILE = encodeURI('Foto myried catalogo portada.jpeg');
+      var GOOGLE_DRIVE_CLIENT_ID = '213487898099-k7170ihtl0142t07snt508d58i4s450o.apps.googleusercontent.com';
+      var driveAccessToken = null;
+      var driveTokenExpiry = 0;
 
       var state = {
         products: [],
@@ -1402,7 +1408,8 @@
         $('btnNewProduct').hidden = !admin;
         $('btnSettings').hidden = !admin;
         $('btnExportCsv').hidden = !admin;
-        $('btnUploadPdfStorage').hidden = !(admin && assetsNS);
+        $('btnDrivePdf').hidden = !admin;
+        $('btnUploadPdfDrive').hidden = !admin;
         $('adminBadge').hidden = !state.user;
         $('btnAuth').textContent = state.user ? 'Salir' : '🔒 Admin';
         $('btnAuth').title = state.user ? ('Cerrar sesión (' + state.user.email + ')') : 'Acceso de administrador';
@@ -1517,6 +1524,7 @@
         $('btnExportCsv').disabled = empty;
         $('btnExportPdf').disabled = empty;
         $('btnSharePdfLink').disabled = empty;
+        $('btnDrivePdf').disabled = empty;
       }
 
       // ---------- filtering & sorting ----------
@@ -2284,7 +2292,7 @@
         $('btnShareWhatsApp').href = 'https://wa.me/?text=' + encodeURIComponent(waMsg);
         $('btnOpenSharePdf').hidden = true;
         $('shareError').hidden = true;
-        $('btnUploadPdfStorage').hidden = !(isAdmin() && assetsNS);
+        $('btnUploadPdfDrive').hidden = !isAdmin();
         $('shareOverlay').hidden = false;
         lockScroll();
       }
@@ -2321,62 +2329,153 @@
         }
       }
 
-      async function uploadPdfToStorage() {
-        if (!isAdmin() || !assetsNS) {
+      function requestDriveAccessToken() {
+        if (driveAccessToken && Date.now() < driveTokenExpiry - 60000) {
+          return Promise.resolve(driveAccessToken);
+        }
+        return new Promise(function (resolve, reject) {
+          if (!window.google || !google.accounts || !google.accounts.oauth2) {
+            reject(new Error('Google aún está cargando. Espera 2 segundos e intenta de nuevo.'));
+            return;
+          }
+          var client = google.accounts.oauth2.initTokenClient({
+            client_id: GOOGLE_DRIVE_CLIENT_ID,
+            scope: 'https://www.googleapis.com/auth/drive.file',
+            callback: function (resp) {
+              if (resp && resp.error) {
+                reject(new Error('Acceso a Google Drive cancelado (' + resp.error + ').'));
+                return;
+              }
+              if (!resp || !resp.access_token) {
+                reject(new Error('No se recibió autorización de Google Drive.'));
+                return;
+              }
+              driveAccessToken = resp.access_token;
+              driveTokenExpiry = Date.now() + ((Number(resp.expires_in) || 3500) * 1000);
+              resolve(driveAccessToken);
+            },
+            error_callback: function (err) {
+              reject(new Error((err && err.message) ? err.message : 'Ventana de Google bloqueada o cerrada.'));
+            }
+          });
+          client.requestAccessToken({ prompt: '' });
+        });
+      }
+
+      async function uploadPdfToGoogleDrive(triggerBtn) {
+        if (!isAdmin()) {
           openAuthModal();
           return;
         }
-        var btn = $('btnUploadPdfStorage');
+        var btn = triggerBtn || $('btnDrivePdf');
+        var origLabel = btn.textContent;
         btn.disabled = true;
         $('shareError').hidden = true;
-        btn.textContent = 'Generando PDF…';
+        btn.textContent = 'Conectando Drive…';
+
         try {
+          var token = await requestDriveAccessToken();
+          btn.textContent = 'Generando PDF…';
           var built = await buildCatalogPdf(function (cur, tot) {
-            btn.textContent = 'Generando ' + cur + '/' + tot + '…';
+            btn.textContent = 'PDF ' + cur + '/' + tot + '…';
           });
-          var storagePath = 'catalogos/' + built.filename;
-          var ref = assetsNS.ref(storagePath);
-          btn.textContent = 'Subiendo 0%…';
-          var uploadTask = ref.put(built.blob, {
-            contentType: 'application/pdf',
-            cacheControl: 'public, max-age=300'
+
+          btn.textContent = 'Subiendo a Drive…';
+          var safeName = built.filename.replace(/'/g, "\\'");
+          var searchUrl = 'https://www.googleapis.com/drive/v3/files?q=' +
+            encodeURIComponent("name='" + safeName + "' and trashed=false") +
+            '&fields=files(id,name)&pageSize=1';
+          var searchResp = await fetch(searchUrl, {
+            headers: { 'Authorization': 'Bearer ' + token }
           });
-          await new Promise(function (resolve, reject) {
-            var timer = setTimeout(function () {
-              try { uploadTask.cancel(); } catch (e) { }
-              reject(new Error('Tiempo agotado. Verifica que Firebase Storage esté activado en tu proyecto (plan Blaze) o usa el enlace web / envío directo.'));
-            }, 20000);
-            uploadTask.on('state_changed', function (snap) {
-              if (snap.totalBytes > 0) {
-                var pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
-                btn.textContent = 'Subiendo ' + pct + '%…';
-              }
-            }, function (err) {
-              clearTimeout(timer);
-              reject(err);
-            }, function () {
-              clearTimeout(timer);
-              resolve();
+          if (searchResp.status === 401) {
+            driveAccessToken = null;
+            driveTokenExpiry = 0;
+            throw new Error('La sesión de Google venció. Toca el botón de nuevo.');
+          }
+          if (!searchResp.ok) throw new Error('Error consultando Drive (' + searchResp.status + ')');
+          var searchData = await searchResp.json();
+          var existingFile = (searchData && searchData.files && searchData.files[0]) ? searchData.files[0] : null;
+
+          var fileId = null;
+          if (existingFile && existingFile.id) {
+            var patchResp = await fetch('https://www.googleapis.com/upload/drive/v3/files/' + encodeURIComponent(existingFile.id) + '?uploadType=media&fields=id', {
+              method: 'PATCH',
+              headers: {
+                'Authorization': 'Bearer ' + token,
+                'Content-Type': 'application/pdf'
+              },
+              body: built.blob
             });
+            if (!patchResp.ok) throw new Error('No se pudo actualizar el PDF en Drive (' + patchResp.status + ')');
+            fileId = existingFile.id;
+          } else {
+            var form = new FormData();
+            form.append('metadata', new Blob([JSON.stringify({
+              name: built.filename,
+              mimeType: 'application/pdf'
+            })], { type: 'application/json' }));
+            form.append('file', built.blob);
+
+            var createResp = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+              method: 'POST',
+              headers: { 'Authorization': 'Bearer ' + token },
+              body: form
+            });
+            if (!createResp.ok) throw new Error('No se pudo subir el PDF a Drive (' + createResp.status + ')');
+            var created = await createResp.json();
+            fileId = created && created.id;
+          }
+
+          if (!fileId) throw new Error('Drive no devolvió el ID del archivo.');
+
+          btn.textContent = 'Activando permiso…';
+          var permResp = await fetch('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId) + '/permissions', {
+            method: 'POST',
+            headers: {
+              'Authorization': 'Bearer ' + token,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ role: 'reader', type: 'anyone' })
           });
-          var publicUrl = await ref.getDownloadURL();
+          if (!permResp.ok) throw new Error('Subido, pero no se pudo activar el permiso público (' + permResp.status + ')');
+
+          var driveUrl = 'https://drive.google.com/file/d/' + fileId + '/view?usp=sharing';
           var brand = (state.settings && state.settings.nombre) || 'Myriedesign';
-          $('shareUrlInput').value = publicUrl;
-          var waMsg = '¡Hola! Te comparto el catálogo PDF ' + (built.catLabel !== 'Completo' ? built.catLabel + ' ' : '') + 'de ' + brand + ':\n' + publicUrl;
+
+          $('shareSubtitle').textContent = 'PDF ' + built.catLabel + ' (' + built.count + (built.count === 1 ? ' producto' : ' productos') + ') subido a tu Google Drive con permiso público listo para enviar.';
+          $('shareUrlInput').value = driveUrl;
+          var waMsg = '¡Hola! Te comparto el catálogo ' + (built.catLabel !== 'Completo' ? built.catLabel + ' ' : '') + 'de ' + brand + ':\n' + driveUrl;
           $('btnShareWhatsApp').href = 'https://wa.me/?text=' + encodeURIComponent(waMsg);
-          $('btnOpenSharePdf').href = publicUrl;
+          $('btnOpenSharePdf').href = driveUrl;
           $('btnOpenSharePdf').hidden = false;
-          showToast('PDF subido · enlace actualizado');
+          $('shareError').hidden = true;
+
+          if ($('shareOverlay').hidden) {
+            $('shareOverlay').hidden = false;
+            lockScroll();
+          }
+
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(driveUrl).then(function () {
+              showToast('PDF en Drive listo · enlace copiado');
+            }).catch(function () {
+              showToast('PDF subido a Google Drive');
+            });
+          } else {
+            showToast('PDF subido a Google Drive');
+          }
         } catch (err) {
-          var code = err && err.code ? err.code : '';
-          var msg = (err && err.message) ? err.message : 'No se pudo subir el PDF';
-          if (code === 'storage/unauthorized') msg = 'Sin permiso en Storage. Revisa storage.rules.';
-          else if (code === 'storage/retry-limit-exceeded') msg = 'Firebase Storage no respondió (verifica si está activado en Firebase Console).';
-          $('shareError').textContent = msg;
-          $('shareError').hidden = false;
+          var msg = (err && err.message) ? err.message : 'No se pudo subir el PDF a Google Drive';
+          if ($('shareOverlay').hidden) {
+            showToast(msg);
+          } else {
+            $('shareError').textContent = msg;
+            $('shareError').hidden = false;
+          }
         } finally {
-          btn.disabled = false;
-          btn.textContent = '☁️ Subir PDF a enlace Storage';
+          btn.disabled = state.products.length === 0;
+          btn.textContent = origLabel;
         }
       }
       function closeShareModal() {
@@ -2506,9 +2605,10 @@
 
         $('btnExportCsv').addEventListener('click', exportCsv);
         $('btnExportPdf').addEventListener('click', exportPdf);
+        $('btnDrivePdf').addEventListener('click', function () { uploadPdfToGoogleDrive($('btnDrivePdf')); });
         $('btnSharePdfLink').addEventListener('click', openShareModal);
         $('btnNativeSharePdf').addEventListener('click', nativeSharePdf);
-        $('btnUploadPdfStorage').addEventListener('click', uploadPdfToStorage);
+        $('btnUploadPdfDrive').addEventListener('click', function () { uploadPdfToGoogleDrive($('btnUploadPdfDrive')); });
 
         document.addEventListener('keydown', function (e) {
           if (e.key === 'Escape') {
