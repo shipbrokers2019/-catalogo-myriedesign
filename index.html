@@ -2146,7 +2146,7 @@
           }
         } catch (e) { }
 
-        var COVERS_WITHOUT_OVERLAY = { grabados: true, personalizados: true };
+        var COVERS_WITHOUT_OVERLAY = { grabados: true, fotograbados: true, personalizados: true };
 
         if (!COVERS_WITHOUT_OVERLAY[state.activeCategory]) {
           doc.setGState(new doc.GState({ opacity: 0.28 }));

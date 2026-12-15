@@ -1,4 +1,4 @@
-var CACHE_NAME = 'myriedesign-catalogo-v7';
+var CACHE_NAME = 'myriedesign-catalogo-v8';
 var APP_SHELL = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ var APP_SHELL = [
   './cover.jpg',
   './cover-cadenas.jpg',
   './cover-grabados.jpg',
+  './cover-fotograbados.jpg',
   './cover-personalizados.jpg',
   './cover-pulseras.jpg',
   './cover-rosarios.jpg',
