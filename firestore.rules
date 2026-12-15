@@ -18,7 +18,7 @@ rules_version = '2';
 // Fields:
 //   - nombre: string (required, 1..80 chars) - Product display name
 //   - categoria: string (required, enum: 'personalizados' | 'grabados' |
-//       'cadenas' | 'pulseras' | 'zarcillos' | 'rosarios') - Category
+//       'fotograbados' | 'cadenas' | 'pulseras' | 'zarcillos' | 'rosarios') - Category
 //   - precio: int | float (required, 0..1000000) - Base price
 //   - moneda: string (required, 1..5 chars) - Currency symbol/code
 //   - extraNombre: string (required, 0..80 chars) - Optional variant label
@@ -95,6 +95,7 @@ service cloud.firestore {
       return cat is string && cat in [
         'personalizados',
         'grabados',
+        'fotograbados',
         'cadenas',
         'pulseras',
         'zarcillos',
